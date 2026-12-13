@@ -1,21 +1,42 @@
-You have unsaved changes on this file that can be restored.
-Kamal-hardware-store-app/.github/workflows
-/
-main.yml
-in
-main
 
-Edit
+name: Build Kamal Hardware Store for Windows
 
-Preview
-Indent mode
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Kamal_Windows_Source.zip"
+      - ".github/workflows/main.yml"
 
-Spaces
-Indent size
+jobs:
+  build:
+    runs-on: windows-latest
 
-2
-Line wrap mode
+    steps:
+      - name: Get source code
+        uses: actions/checkout@v4
 
-No wrap
-Editing main.yml file contents
-  1
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install flask pyinstaller
+
+      - name: Extract shop files
+        run: |
+          Expand-Archive -Path Kamal_Windows_Source.zip -DestinationPath shop -Force
+
+      - name: Build Windows EXE
+        run: |
+          cd shop
+          pyinstaller --onefile --name KamalHardwareStore web_app.py
+
+      - name: Save EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kamal-Hardware-Store-Windows
+          path: shop/dist/KamalHardwareStore.exe
