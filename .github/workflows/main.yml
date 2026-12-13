@@ -34,9 +34,11 @@ jobs:
         run: |
           cd shop
           pyinstaller --onefile --name KamalHardwareStore web_app.py
+          Copy-Item items.json dist/items.json
+          Copy-Item bills.json dist/bills.json
 
-      - name: Save EXE
+      - name: Save Windows App
         uses: actions/upload-artifact@v4
         with:
           name: Kamal-Hardware-Store-Windows
-          path: shop/dist/KamalHardwareStore.exe
+          path: shop/dist/
