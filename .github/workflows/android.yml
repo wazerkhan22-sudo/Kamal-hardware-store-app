@@ -23,9 +23,10 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Android project files
-        working-directory: android_app
-        run: flutter create --platforms=android --org=org.kamalkhan --project-name=kamalhardware .
+      - name: Generate Android platform files safely
+        run: |
+          flutter create --platforms=android --org=org.kamalkhan --project-name=kamalhardware android_template
+          cp -R android_template/android android_app/android
 
       - name: Build APK
         working-directory: android_app
