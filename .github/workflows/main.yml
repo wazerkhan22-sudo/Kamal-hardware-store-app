@@ -1,5 +1,5 @@
 
-name: Build Kamal Hardware Store for Windows
+name: Build Kamal Hardware Store Desktop App
 
 on:
   workflow_dispatch:
@@ -24,21 +24,67 @@ jobs:
       - name: Install packages
         run: |
           python -m pip install --upgrade pip
-          pip install flask pyinstaller
+          pip install flask pywebview pyinstaller
 
       - name: Extract shop files
         run: |
           Expand-Archive -Path Kamal_Windows_Source.zip -DestinationPath shop -Force
 
-      - name: Build Windows EXE
+      - name: Create desktop launcher
+        shell: pwsh
+        run: |
+          @'
+          import os
+          import sys
+          import time
+          import socket
+          import threading
+          import webview
+          from web_app import app
+
+          BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+          os.chdir(BASE_DIR)
+
+          def run_server():
+              app.run(
+                  host="127.0.0.1",
+                  port=5000,
+                  debug=False,
+                  use_reloader=False,
+                  threaded=True
+              )
+
+          threading.Thread(target=run_server, daemon=True).start()
+
+          ready = False
+          for _ in range(100):
+              try:
+                  with socket.create_connection(("127.0.0.1", 5000), timeout=0.2):
+                      ready = True
+                      break
+              except OSError:
+                  time.sleep(0.2)
+
+          if not ready:
+              raise RuntimeError("Shop server did not start.")
+
+          webview.create_window(
+              "Kamal Khan & Brother's Hardware Store",
+              "http://127.0.0.1:5000",
+              width=1100,
+              height=750,
+              min_size=(800, 600)
+          )
+          webview.start()
+          '@ | Set-Content -Path shop/desktop_app.py -Encoding UTF8
+
+      - name: Build Desktop EXE
         run: |
           cd shop
-          pyinstaller --onefile --name KamalHardwareStore web_app.py
-          Copy-Item items.json dist/items.json
-          Copy-Item bills.json dist/bills.json
+          pyinstaller --noconfirm --clean --onefile --windowed --name KamalHardwareStore --collect-all webview desktop_app.py
 
-      - name: Save Windows App
+      - name: Save Windows Desktop App
         uses: actions/upload-artifact@v4
         with:
-          name: Kamal-Hardware-Store-Windows
-          path: shop/dist/
+          name: Kamal-Hardware-Store-Desktop
+          path: shop/dist/KamalHardwareStore.exe
