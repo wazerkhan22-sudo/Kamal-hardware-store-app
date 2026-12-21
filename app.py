@@ -60,9 +60,33 @@ class App(tk.Tk):
         self.title(APP_NAME)
         self.geometry('1120x720')
         self.minsize(980, 620)
-        self.configure(bg='#eef1f5')
+        self.configure(bg='#fff5f5')
         self.style = ttk.Style(self); self.style.theme_use('clam')
-        self.style.configure('TButton', padding=7)
+        self.style.configure('TButton', padding=8, background='#b91c1c',
+                              foreground='white', font=('Segoe UI', 10, 'bold'))
+        self.style.map('TButton',
+                       background=[('active', '#991b1b'), ('pressed', '#7f1d1d')],
+                       foreground=[('disabled', '#eeeeee')])
+        self.style.configure('TNotebook', background='#fff5f5', borderwidth=0)
+        self.style.configure('TNotebook.Tab', padding=(14, 9),
+                             background='#f3dada', foreground='#7f1d1d',
+                             font=('Segoe UI', 10, 'bold'))
+        self.style.map('TNotebook.Tab',
+                       background=[('selected', '#b91c1c'), ('active', '#fecaca')],
+                       foreground=[('selected', 'white'), ('active', '#7f1d1d')])
+        self.style.configure('TFrame', background='#fffafa')
+        self.style.configure('TLabel', background='#fffafa', foreground='#292929')
+        self.style.configure('TLabelframe', background='#fffafa',
+                             bordercolor='#dc8b8b')
+        self.style.configure('TLabelframe.Label', background='#fffafa',
+                             foreground='#991b1b', font=('Segoe UI', 10, 'bold'))
+        self.style.configure('Treeview', background='white', fieldbackground='white',
+                             foreground='#292929', rowheight=29,
+                             font=('Segoe UI', 10))
+        self.style.configure('Treeview.Heading', background='#b91c1c',
+                             foreground='white', font=('Segoe UI', 10, 'bold'))
+        self.style.map('Treeview.Heading',
+                       background=[('active', '#991b1b')])
         self.style.configure('Treeview', rowheight=27, font=('Segoe UI', 10))
         self.style.configure('Treeview.Heading', font=('Segoe UI', 10, 'bold'))
         self.build_ui()
@@ -71,9 +95,9 @@ class App(tk.Tk):
         self.refresh_all()
 
     def build_ui(self):
-        header = tk.Frame(self, bg='#17365d', padx=18, pady=12); header.pack(fill='x')
-        tk.Label(header, text=APP_NAME, bg='#17365d', fg='white', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
-        tk.Label(header, text=f'{STORE_ADDRESS}   |   Phone: {STORE_PHONE}', bg='#17365d', fg='#e5edf7', font=('Segoe UI', 10)).pack(anchor='w', pady=(3,0))
+        header = tk.Frame(self, bg='#991b1b', padx=18, pady=12); header.pack(fill='x')
+        tk.Label(header, text=APP_NAME, bg='#991b1b', fg='white', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
+        tk.Label(header, text=f'{STORE_ADDRESS}   |   Phone: {STORE_PHONE}', bg='#991b1b', fg='#ffe4e6', font=('Segoe UI', 10)).pack(anchor='w', pady=(3,0))
         self.tabs = ttk.Notebook(self); self.tabs.pack(fill='both', expand=True, padx=12, pady=12)
         self.dashboard = ttk.Frame(self.tabs, padding=12); self.items_tab = ttk.Frame(self.tabs, padding=12)
         self.bill_tab = ttk.Frame(self.tabs, padding=12); self.history_tab = ttk.Frame(self.tabs, padding=12)
