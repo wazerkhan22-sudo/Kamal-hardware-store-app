@@ -264,7 +264,7 @@ class _InventoryPageState extends State<InventoryPage> {
   }
   Future<void> addStock(Map<String, dynamic> item) async {
     final c = TextEditingController();
-    await showDialog(context: context, builder: (ctx) => AlertDialog(title: Text('Add Stock - ${item['name']}'),
+    await showDialog(context: context, builder: (ctx) => AlertDialog(title: Text('Add Stock - ${item['name']}')),
       content: field(c, 'Quantity', number: true),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
         FilledButton(onPressed: () async {
