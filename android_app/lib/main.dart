@@ -260,11 +260,11 @@ class _InventoryPageState extends State<InventoryPage> {
               unit: unit, price: pr, stock: st, category: category.text.trim());
             if (ctx.mounted) Navigator.pop(ctx);
             refresh();
-          }, child: const Text('Save'))]));
+          }, child: const Text('Save'))])));
   }
   Future<void> addStock(Map<String, dynamic> item) async {
     final c = TextEditingController();
-    await showDialog(context: context, builder: (ctx) => AlertDialog(title: Text('Add Stock - ${item['name']}')),
+    await showDialog(context: context, builder: (ctx) => AlertDialog(title: Text('Add Stock - ${item['name']}'),
       content: field(c, 'Quantity', number: true),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
         FilledButton(onPressed: () async {
