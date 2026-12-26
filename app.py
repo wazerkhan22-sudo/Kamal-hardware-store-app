@@ -149,6 +149,13 @@ class App(tk.Tk):
         ttk.Button(form,text='Save Item',command=self.save_item).grid(row=1,column=5,padx=6)
         ttk.Button(form,text='Clear',command=self.clear_item_form).grid(row=1,column=6,padx=4)
         bar=ttk.Frame(self.items_tab); bar.pack(fill='x',pady=5)
+        ttk.Label(bar,text='Search items:').pack(side='left',padx=(4,2))
+        self.item_search=tk.StringVar()
+        search_entry=ttk.Entry(bar,textvariable=self.item_search,width=28)
+        search_entry.pack(side='left',padx=4)
+        self.item_search.trace_add('write',lambda *_: self.refresh_items())
+        ttk.Button(bar,text='Clear Search',command=lambda: self.item_search.set('')).pack(side='left',padx=3)
+        self.item_count=ttk.Label(bar,text=''); self.item_count.pack(side='left',padx=10)
         ttk.Button(bar,text='Add Stock to Selected Item',command=self.add_stock).pack(side='left',padx=3)
         ttk.Button(bar,text='Delete Selected Item',command=self.delete_item).pack(side='left',padx=3)
         ttk.Button(bar,text='Import Old JSON Data',command=self.import_json).pack(side='right',padx=3)
@@ -294,7 +301,12 @@ class App(tk.Tk):
 
     def build_history(self):
         bar=ttk.Frame(self.history_tab); bar.pack(fill='x')
-        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left')
+        ttk.Label(bar,text='Search bills / customer / phone:').pack(side='left',padx=4)
+        self.history_search=tk.StringVar()
+        ttk.Entry(bar,textvariable=self.history_search,width=30).pack(side='left',padx=4)
+        self.history_search.trace_add('write',lambda *_: self.refresh_history())
+        ttk.Button(bar,text='Clear',command=lambda: self.history_search.set('')).pack(side='left',padx=3)
+        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left',padx=6)
         ttk.Button(bar,text='Print Selected Bill',command=self.print_selected_bill).pack(side='left',padx=6)
         ttk.Button(bar,text='Receive Payment',command=self.receive_payment).pack(side='left',padx=6)
         self.history_tree=self.tree(self.history_tab,('bill','date','customer','type','total','received','balance'),('Bill No.','Date','Customer','Payment','Total','Received','Balance'),[180,180,160,90,120,120,120])
@@ -302,7 +314,10 @@ class App(tk.Tk):
     def refresh_history(self):
         if not hasattr(self,'history_tree'):return
         self.history_tree.delete(*self.history_tree.get_children())
+        term=self.history_search.get().strip().lower() if hasattr(self,'history_search') else ''
         for b in self.db.conn.execute('SELECT * FROM bills ORDER BY id DESC'):
+            searchable=' '.join(str(b[k] or '') for k in ('bill_no','created','customer','phone','payment_type')).lower()
+            if term and term not in searchable: continue
             self.history_tree.insert('','end',iid=str(b['id']),values=(b['bill_no'],b['created'],b['customer'],b['payment_type'],f"{b['total']:.2f}",f"{b['received']:.2f}",f"{b['total']-b['received']:.2f}"))
 
     def print_selected_bill(self):
@@ -501,8 +516,15 @@ class App(tk.Tk):
     def refresh_items(self):
         if not hasattr(self,'items_tree'):return
         self.items_tree.delete(*self.items_tree.get_children())
-        for r in self.db.conn.execute('SELECT * FROM items ORDER BY name'):
+        term=self.item_search.get().strip().lower() if hasattr(self,'item_search') else ''
+        rows=self.db.conn.execute('SELECT * FROM items ORDER BY name').fetchall()
+        shown=0
+        for r in rows:
+            if term and term not in r['name'].lower(): continue
             self.items_tree.insert('','end',values=(r['name'],r['unit'],f"{r['purchase']:.2f}",f"{r['sale']:.2f}",f"{r['stock']:g}"))
+            shown+=1
+        if hasattr(self,'item_count'):
+            self.item_count.config(text=f'Showing {shown} of {len(rows)} items')
 
     def refresh_dashboard(self):
         if not hasattr(self,'dash_text'):return
