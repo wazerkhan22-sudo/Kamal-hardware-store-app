@@ -26,7 +26,7 @@ class StoreDB:
     def setup(self):
         c = self.conn.cursor()
         c.executescript('''
-        CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, unit TEXT NOT NULL, purchase REAL NOT NULL DEFAULT 0, sale REAL NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, unit TEXT NOT NULL, purchase REAL NOT NULL DEFAULT 0, sale REAL NOT NULL DEFAULT 0, stock REAL NOT NULL DEFAULT 0, item_code TEXT DEFAULT '', category TEXT DEFAULT 'General', max_stock REAL NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS bills(id INTEGER PRIMARY KEY, bill_no TEXT UNIQUE, created TEXT, customer TEXT, phone TEXT, payment_type TEXT, total REAL, received REAL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS bill_lines(id INTEGER PRIMARY KEY, bill_id INTEGER REFERENCES bills(id) ON DELETE CASCADE, item_name TEXT, qty REAL, unit TEXT, purchase REAL, sale REAL, total REAL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
@@ -34,6 +34,8 @@ class StoreDB:
         CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, created TEXT, supplier TEXT, item_name TEXT, qty REAL, unit TEXT, unit_cost REAL, total REAL);
         CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, created TEXT, category TEXT, note TEXT, amount REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY, bill_id INTEGER, created TEXT, amount REAL);
+        CREATE TABLE IF NOT EXISTS suppliers(name TEXT PRIMARY KEY, phone TEXT DEFAULT '', opening_balance REAL NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS supplier_payments(id INTEGER PRIMARY KEY, supplier TEXT NOT NULL, created TEXT NOT NULL, amount REAL NOT NULL, note TEXT DEFAULT '');
         ''')
         # Safe, additive migrations: existing rows and database path are preserved.
         cols={r['name'] for r in self.conn.execute('PRAGMA table_info(bills)')}
@@ -42,6 +44,10 @@ class StoreDB:
             self.conn.execute('UPDATE bills SET subtotal=total WHERE subtotal=0')
         if 'discount' not in cols:
             self.conn.execute('ALTER TABLE bills ADD COLUMN discount REAL NOT NULL DEFAULT 0')
+        item_cols={r['name'] for r in self.conn.execute('PRAGMA table_info(items)')}
+        if 'item_code' not in item_cols: self.conn.execute("ALTER TABLE items ADD COLUMN item_code TEXT DEFAULT ''")
+        if 'category' not in item_cols: self.conn.execute("ALTER TABLE items ADD COLUMN category TEXT DEFAULT 'General'")
+        if 'max_stock' not in item_cols: self.conn.execute('ALTER TABLE items ADD COLUMN max_stock REAL NOT NULL DEFAULT 0')
         # Preserve historical received amounts in the collections ledger on first upgrade.
         self.conn.execute('''INSERT INTO collections(bill_id,created,amount)
             SELECT b.id, COALESCE(NULLIF(b.created,''),datetime('now')), b.received
@@ -118,9 +124,9 @@ class App(tk.Tk):
         self.dashboard = ttk.Frame(self.tabs, padding=12); self.items_tab = ttk.Frame(self.tabs, padding=12)
         self.bill_tab = ttk.Frame(self.tabs, padding=12); self.history_tab = ttk.Frame(self.tabs, padding=12)
         self.daily_tab = ttk.Frame(self.tabs, padding=12); self.profit_tab = ttk.Frame(self.tabs, padding=12)
-        self.purchase_tab = ttk.Frame(self.tabs, padding=12); self.backup_tab = ttk.Frame(self.tabs, padding=12)
-        for frame, title in [(self.dashboard,'Dashboard'),(self.items_tab,'Items & Stock'),(self.bill_tab,'New Bill'),(self.history_tab,'Bill History'),(self.purchase_tab,'Purchases & Expenses'),(self.daily_tab,'Sales Reports'),(self.profit_tab,'Private Profit Report'),(self.backup_tab,'Backup & Restore')]: self.tabs.add(frame, text=title)
-        self.build_dashboard(); self.build_items(); self.build_bill(); self.build_history(); self.build_daily(); self.build_profit(); self.build_purchases(); self.build_backup()
+        self.purchase_tab = ttk.Frame(self.tabs, padding=12); self.supplier_tab = ttk.Frame(self.tabs, padding=12); self.customer_tab = ttk.Frame(self.tabs, padding=12); self.backup_tab = ttk.Frame(self.tabs, padding=12)
+        for frame, title in [(self.dashboard,'Dashboard'),(self.items_tab,'Items & Stock'),(self.bill_tab,'New Bill'),(self.history_tab,'Bill History'),(self.purchase_tab,'Purchases & Expenses'),(self.supplier_tab,'Supplier Accounts'),(self.customer_tab,'Customer Accounts'),(self.daily_tab,'Sales Reports'),(self.profit_tab,'Private Profit Report'),(self.backup_tab,'Backup & Restore')]: self.tabs.add(frame, text=title)
+        self.build_dashboard(); self.build_items(); self.build_bill(); self.build_history(); self.build_daily(); self.build_profit(); self.build_purchases(); self.build_suppliers(); self.build_customers(); self.build_backup()
 
     def tree(self, parent, cols, headings, widths=None, height=12):
         wrap=ttk.Frame(parent); wrap.pack(fill='both', expand=True, pady=6)
@@ -131,6 +137,23 @@ class App(tk.Tk):
         t.pack(side='left',fill='both',expand=True); sy.pack(side='right',fill='y')
         return t
 
+    def draw_bar_chart(self, canvas, values, title):
+        canvas.delete('all')
+        width=max(canvas.winfo_width(),650); height=int(canvas['height'])
+        canvas.create_text(12,12,anchor='nw',text=title,font=('Segoe UI',10,'bold'),fill='#7f1d1d')
+        if not values:
+            canvas.create_text(width//2,height//2,text='No data for this period',fill='#666')
+            return
+        max_value=max([abs(v) for _,v in values]+[1.0]); left=115; right=width-20; top=38; bottom=height-28
+        usable=max(1,right-left); slot=usable/len(values); barw=max(8,min(42,slot*0.58))
+        canvas.create_line(left,bottom,right,bottom,fill='#777')
+        for i,(label,value) in enumerate(values):
+            x=left+slot*(i+0.5); bar_h=(abs(value)/max_value)*(bottom-top-8); y=bottom-bar_h
+            fill='#b91c1c' if value>=0 else '#d97706'
+            canvas.create_rectangle(x-barw/2,y,x+barw/2,bottom,fill=fill,outline='')
+            canvas.create_text(x,bottom+12,text=str(label),font=('Segoe UI',8),anchor='n')
+            canvas.create_text(x,max(top,y-8),text=f'{value:,.0f}',font=('Segoe UI',8),anchor='s')
+
     def build_dashboard(self):
         ttk.Label(self.dashboard,text='Store Overview',font=('Segoe UI',16,'bold')).pack(anchor='w',pady=(0,12))
         self.dash_text=ttk.Label(self.dashboard,text='',font=('Segoe UI',13),justify='left'); self.dash_text.pack(anchor='w',pady=8)
@@ -139,47 +162,54 @@ class App(tk.Tk):
 
     def build_items(self):
         form=ttk.LabelFrame(self.items_tab,text='Add / Edit Item',padding=10); form.pack(fill='x')
-        self.item_name=tk.StringVar(); self.item_unit=tk.StringVar(value='PCS'); self.item_purchase=tk.StringVar(value='0'); self.item_sale=tk.StringVar(value='0'); self.item_stock=tk.StringVar(value='0')
-        fields=[('Item Name',self.item_name),('Unit',self.item_unit),('Purchase Price',self.item_purchase),('Sale Price',self.item_sale),('Opening / Current Stock',self.item_stock)]
+        self.item_name=tk.StringVar(); self.item_code=tk.StringVar(); self.item_category=tk.StringVar(value='General'); self.item_unit=tk.StringVar(value='PCS'); self.item_purchase=tk.StringVar(value='0'); self.item_sale=tk.StringVar(value='0'); self.item_stock=tk.StringVar(value='0'); self.item_max_stock=tk.StringVar(value='0')
+        fields=[('Item Name',self.item_name),('Item Code / Barcode',self.item_code),('Category',self.item_category),('Unit',self.item_unit),('Purchase Price',self.item_purchase),('Sale Price',self.item_sale),('Opening / Current Stock',self.item_stock),('Maximum Stock (0 = off)',self.item_max_stock)]
         for i,(label,var) in enumerate(fields):
-            ttk.Label(form,text=label).grid(row=0,column=i,sticky='w',padx=4)
-            if label=='Unit': w=ttk.Combobox(form,textvariable=var,values=['PCS','KG','Dozen','Meter','Foot'],width=12,state='readonly')
-            else: w=ttk.Entry(form,textvariable=var,width=20)
+            ttk.Label(form,text=label).grid(row=0,column=i,sticky='w',padx=3)
+            if label=='Unit': w=ttk.Combobox(form,textvariable=var,values=['PCS','KG','Dozen','Meter','Foot'],width=9,state='readonly')
+            else: w=ttk.Entry(form,textvariable=var,width=14)
             w.grid(row=1,column=i,padx=4,pady=5,sticky='ew')
-        ttk.Button(form,text='Save Item',command=self.save_item).grid(row=1,column=5,padx=6)
-        ttk.Button(form,text='Clear',command=self.clear_item_form).grid(row=1,column=6,padx=4)
+        ttk.Button(form,text='Save Item',command=self.save_item).grid(row=1,column=8,padx=6)
+        ttk.Button(form,text='Clear',command=self.clear_item_form).grid(row=1,column=9,padx=4)
         bar=ttk.Frame(self.items_tab); bar.pack(fill='x',pady=5)
-        ttk.Label(bar,text='Search items:').pack(side='left',padx=(4,2))
-        self.item_search=tk.StringVar()
-        search_entry=ttk.Entry(bar,textvariable=self.item_search,width=28)
-        search_entry.pack(side='left',padx=4)
-        self.item_search.trace_add('write',lambda *_: self.refresh_items())
-        ttk.Button(bar,text='Clear Search',command=lambda: self.item_search.set('')).pack(side='left',padx=3)
-        self.item_count=ttk.Label(bar,text=''); self.item_count.pack(side='left',padx=10)
         ttk.Button(bar,text='Add Stock to Selected Item',command=self.add_stock).pack(side='left',padx=3)
         ttk.Button(bar,text='Delete Selected Item',command=self.delete_item).pack(side='left',padx=3)
+        ttk.Button(bar,text='All Stock',command=lambda:self.stock_filter.set('All')).pack(side='left',padx=3)
+        ttk.Button(bar,text='Low Stock',command=lambda:self.stock_filter.set('Low')).pack(side='left',padx=3)
+        ttk.Button(bar,text='Out of Stock',command=lambda:self.stock_filter.set('Out')).pack(side='left',padx=3)
+        ttk.Button(bar,text='Overstock',command=lambda:self.stock_filter.set('Over')).pack(side='left',padx=3)
         ttk.Button(bar,text='Import Old JSON Data',command=self.import_json).pack(side='right',padx=3)
-        self.items_tree=self.tree(self.items_tab,('name','unit','purchase','sale','stock'),('Item','Unit','Purchase Price','Sale Price','Stock'),[260,100,150,150,130])
+        searchbar=ttk.Frame(self.items_tab); searchbar.pack(fill='x',pady=(4,7))
+        ttk.Label(searchbar,text='Search Items:').pack(side='left',padx=(3,7))
+        self.item_search=tk.StringVar(); self.stock_filter=tk.StringVar(value='All')
+        self.stock_filter.trace_add('write',lambda *_:self.refresh_items())
+        search_entry=ttk.Entry(searchbar,textvariable=self.item_search,width=38)
+        search_entry.pack(side='left',fill='x',expand=True)
+        ttk.Button(searchbar,text='Clear Search',command=lambda:self.item_search.set('')).pack(side='left',padx=6)
+        self.item_search.trace_add('write',lambda *_:self.refresh_items())
+        self.items_count=ttk.Label(searchbar,text='')
+        self.items_count.pack(side='right',padx=8)
+        self.items_tree=self.tree(self.items_tab,('name','code','category','unit','purchase','sale','stock','max_stock'),('Item','Code / Barcode','Category','Unit','Purchase','Sale','Stock','Max Stock'),[180,120,105,65,90,90,75,85])
         self.items_tree.bind('<<TreeviewSelect>>',self.select_item)
 
     def clear_item_form(self):
-        self.item_name.set(''); self.item_unit.set('PCS'); self.item_purchase.set('0'); self.item_sale.set('0'); self.item_stock.set('0')
+        self.item_name.set(''); self.item_code.set(''); self.item_category.set('General'); self.item_unit.set('PCS'); self.item_purchase.set('0'); self.item_sale.set('0'); self.item_stock.set('0'); self.item_max_stock.set('0')
 
     def save_item(self):
         name=self.item_name.get().strip()
         if not name: return messagebox.showwarning('Missing Information','Enter an item name.')
-        try: purchase=float(self.item_purchase.get()); sale=float(self.item_sale.get()); stock=float(self.item_stock.get())
+        try: purchase=float(self.item_purchase.get()); sale=float(self.item_sale.get()); stock=float(self.item_stock.get()); max_stock=float(self.item_max_stock.get() or 0)
         except ValueError: return messagebox.showerror('Invalid Number','Prices and stock must be numbers.')
-        if min(purchase,sale,stock)<0: return messagebox.showerror('Invalid Number','Values cannot be negative.')
+        if min(purchase,sale,stock,max_stock)<0: return messagebox.showerror('Invalid Number','Values cannot be negative.')
         try:
-            self.db.conn.execute('INSERT INTO items(name,unit,purchase,sale,stock) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET unit=excluded.unit,purchase=excluded.purchase,sale=excluded.sale,stock=excluded.stock',(name,self.item_unit.get(),purchase,sale,stock)); self.db.conn.commit()
+            self.db.conn.execute('INSERT INTO items(name,unit,purchase,sale,stock,item_code,category,max_stock) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET unit=excluded.unit,purchase=excluded.purchase,sale=excluded.sale,stock=excluded.stock,item_code=excluded.item_code,category=excluded.category,max_stock=excluded.max_stock',(name,self.item_unit.get(),purchase,sale,stock,self.item_code.get().strip(),self.item_category.get().strip() or 'General',max_stock)); self.db.conn.commit()
             self.clear_item_form(); self.refresh_all(); messagebox.showinfo('Saved','Item saved successfully.')
         except sqlite3.Error as e: messagebox.showerror('Database Error',str(e))
 
     def select_item(self,_=None):
         sel=self.items_tree.selection()
         if not sel:return
-        vals=self.items_tree.item(sel[0],'values'); self.item_name.set(vals[0]); self.item_unit.set(vals[1]); self.item_purchase.set(vals[2]); self.item_sale.set(vals[3]); self.item_stock.set(vals[4])
+        vals=self.items_tree.item(sel[0],'values'); self.item_name.set(vals[0]); self.item_code.set(vals[1]); self.item_category.set(vals[2]); self.item_unit.set(vals[3]); self.item_purchase.set(vals[4]); self.item_sale.set(vals[5]); self.item_stock.set(vals[6]); self.item_max_stock.set(vals[7] if len(vals)>7 else '0')
 
     def add_stock(self):
         sel=self.items_tree.selection()
@@ -228,19 +258,29 @@ class App(tk.Tk):
         ttk.Label(top,text='Payment').pack(side='left',padx=(8,2)); ttk.Combobox(top,textvariable=self.payment,values=['Cash','Credit'],state='readonly',width=10).pack(side='left')
         ttk.Label(top,text='Discount (PKR)').pack(side='left',padx=(8,2)); ttk.Entry(top,textvariable=self.bill_discount,width=9).pack(side='left')
         add=ttk.LabelFrame(self.bill_tab,text='Add Item to Bill',padding=8); add.pack(fill='x',pady=10)
-        ttk.Label(add,text='Item').grid(row=0,column=0); self.bill_item_combo=ttk.Combobox(add,textvariable=self.bill_item,width=32,state='readonly'); self.bill_item_combo.grid(row=1,column=0,padx=5)
+        ttk.Label(add,text='Item Name / Code / Barcode').grid(row=0,column=0); self.bill_item_combo=ttk.Combobox(add,textvariable=self.bill_item,width=32,state='normal'); self.bill_item_combo.grid(row=1,column=0,padx=5); self.bill_item_combo.bind('<KeyRelease>',self.filter_bill_items)
         ttk.Label(add,text='Quantity').grid(row=0,column=1); ttk.Entry(add,textvariable=self.bill_qty,width=12).grid(row=1,column=1,padx=5)
         ttk.Button(add,text='Add to Bill',command=self.add_bill_line).grid(row=1,column=2,padx=8)
         self.cart_tree=self.tree(self.bill_tab,('item','qty','unit','price','total'),('Item','Quantity','Unit','Sale Price','Total'),[300,120,100,140,140],height=10)
         bottom=ttk.Frame(self.bill_tab); bottom.pack(fill='x',pady=6)
         self.bill_total=ttk.Label(bottom,text='Grand Total: PKR 0.00',font=('Segoe UI',15,'bold')); self.bill_total.pack(side='left')
+        ttk.Button(bottom,text='Change Quantity',command=self.edit_bill_line).pack(side='right',padx=4)
         ttk.Button(bottom,text='Remove Selected',command=self.remove_bill_line).pack(side='right',padx=4)
         ttk.Button(bottom,text='Save Bill & Print',command=self.save_bill).pack(side='right',padx=4)
         self.cart=[]
 
+    def filter_bill_items(self,event=None):
+        term=self.bill_item.get().strip().casefold()
+        rows=self.db.conn.execute('SELECT name,item_code,category FROM items ORDER BY name').fetchall()
+        matches=[r['name'] for r in rows if not term or term in r['name'].casefold() or term in str(r['item_code'] or '').casefold() or term in str(r['category'] or '').casefold()]
+        self.bill_item_combo['values']=matches
+
     def add_bill_line(self):
-        name=self.bill_item.get()
-        row=self.db.conn.execute('SELECT * FROM items WHERE name=?',(name,)).fetchone()
+        typed=self.bill_item.get().strip()
+        row=self.db.conn.execute('SELECT * FROM items WHERE name=? OR item_code=?',(typed,typed)).fetchone()
+        if row: name=row['name']
+        else: name=typed; row=None
+        if not row: row=self.db.conn.execute('SELECT * FROM items WHERE name LIKE ? OR item_code LIKE ? ORDER BY name LIMIT 1',(f'%{typed}%',f'%{typed}%')).fetchone()
         if not row:return messagebox.showwarning('Select Item','Choose an item.')
         try: qty=float(self.bill_qty.get())
         except ValueError:return messagebox.showerror('Invalid Quantity','Enter a valid quantity.')
@@ -257,6 +297,17 @@ class App(tk.Tk):
         try: discount=max(0,float(self.bill_discount.get() or 0))
         except ValueError: discount=0
         self.bill_total.config(text=f"Subtotal: {subtotal:,.2f}   Discount: {discount:,.2f}   Grand Total: PKR {max(0,subtotal-discount):,.2f}")
+
+    def edit_bill_line(self):
+        sel=self.cart_tree.selection()
+        if not sel:return messagebox.showwarning('Select Item','Select a bill item first.')
+        idx=self.cart_tree.index(sel[0]); line=self.cart[idx]
+        qty=simpledialog.askfloat('Change Quantity',f"New quantity for {line['name']} (available stock: {self.db.conn.execute('SELECT stock FROM items WHERE name=?',(line['name'],)).fetchone()['stock'] + line['qty']:g}):",initialvalue=line['qty'],minvalue=0.0001,parent=self)
+        if qty is None:return
+        available=self.db.conn.execute('SELECT stock FROM items WHERE name=?',(line['name'],)).fetchone()['stock']
+        other_qty=sum(x['qty'] for j,x in enumerate(self.cart) if j!=idx and x['name']==line['name'])
+        if qty+other_qty>available:return messagebox.showerror('Insufficient Stock',f'Available stock: {available-other_qty:g}')
+        line['qty']=qty; line['total']=qty*line['sale']; self.refresh_cart()
 
     def remove_bill_line(self):
         sel=self.cart_tree.selection()
@@ -301,12 +352,7 @@ class App(tk.Tk):
 
     def build_history(self):
         bar=ttk.Frame(self.history_tab); bar.pack(fill='x')
-        ttk.Label(bar,text='Search bills / customer / phone:').pack(side='left',padx=4)
-        self.history_search=tk.StringVar()
-        ttk.Entry(bar,textvariable=self.history_search,width=30).pack(side='left',padx=4)
-        self.history_search.trace_add('write',lambda *_: self.refresh_history())
-        ttk.Button(bar,text='Clear',command=lambda: self.history_search.set('')).pack(side='left',padx=3)
-        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left',padx=6)
+        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left')
         ttk.Button(bar,text='Print Selected Bill',command=self.print_selected_bill).pack(side='left',padx=6)
         ttk.Button(bar,text='Receive Payment',command=self.receive_payment).pack(side='left',padx=6)
         self.history_tree=self.tree(self.history_tab,('bill','date','customer','type','total','received','balance'),('Bill No.','Date','Customer','Payment','Total','Received','Balance'),[180,180,160,90,120,120,120])
@@ -314,10 +360,7 @@ class App(tk.Tk):
     def refresh_history(self):
         if not hasattr(self,'history_tree'):return
         self.history_tree.delete(*self.history_tree.get_children())
-        term=self.history_search.get().strip().lower() if hasattr(self,'history_search') else ''
         for b in self.db.conn.execute('SELECT * FROM bills ORDER BY id DESC'):
-            searchable=' '.join(str(b[k] or '') for k in ('bill_no','created','customer','phone','payment_type')).lower()
-            if term and term not in searchable: continue
             self.history_tree.insert('','end',iid=str(b['id']),values=(b['bill_no'],b['created'],b['customer'],b['payment_type'],f"{b['total']:.2f}",f"{b['received']:.2f}",f"{b['total']-b['received']:.2f}"))
 
     def print_selected_bill(self):
@@ -343,7 +386,10 @@ class App(tk.Tk):
         ttk.Label(bar,text='Report').pack(side='left'); ttk.Combobox(bar,textvariable=self.report_period,values=['Daily','Weekly','Monthly'],state='readonly',width=10).pack(side='left',padx=5)
         ttk.Label(bar,text='Date (YYYY-MM-DD)').pack(side='left'); ttk.Entry(bar,textvariable=self.daily_date,width=16).pack(side='left',padx=5)
         ttk.Button(bar,text='Show Report',command=self.refresh_daily).pack(side='left',padx=5)
-        self.daily_text=ttk.Label(self.daily_tab,text='',font=('Segoe UI',13),justify='left'); self.daily_text.pack(anchor='w',pady=20)
+        self.daily_text=ttk.Label(self.daily_tab,text='',font=('Segoe UI',13),justify='left'); self.daily_text.pack(anchor='w',pady=12)
+        ttk.Label(self.daily_tab,text='Sales Chart',font=('Segoe UI',11,'bold')).pack(anchor='w')
+        self.sales_chart=tk.Canvas(self.daily_tab,height=210,bg='white',highlightthickness=1,highlightbackground='#e5b4b4')
+        self.sales_chart.pack(fill='x',expand=False,pady=5)
 
     def refresh_daily(self):
         try: datetime.strptime(self.daily_date.get(),'%Y-%m-%d')
@@ -358,6 +404,8 @@ class App(tk.Tk):
         purchases=self.db.conn.execute('SELECT COALESCE(SUM(total),0) n FROM purchases WHERE substr(created,1,10)>=? AND substr(created,1,10)<=?',(start.isoformat(),end.isoformat())).fetchone()['n']
         expenses=self.db.conn.execute('SELECT COALESCE(SUM(amount),0) n FROM expenses WHERE substr(created,1,10)>=? AND substr(created,1,10)<=?',(start.isoformat(),end.isoformat())).fetchone()['n']
         self.daily_text.config(text=f"{period} Report: {start} to {end}\nNumber of Bills: {len(rows)}\nTotal Sales: PKR {total:,.2f}\nCash Sales: PKR {cash:,.2f}\nCredit Sales: PKR {credit:,.2f}\nAmount Collected: PKR {collected:,.2f}\nOutstanding Credit: PKR {balance:,.2f}\nPurchases Recorded: PKR {purchases:,.2f}\nExpenses: PKR {expenses:,.2f}\n\nNet cash movement (collections - purchases - expenses): PKR {collected-purchases-expenses:,.2f}\nFor actual net profit, use the Private Profit Report; it calculates sold-item margin minus recorded expenses.")
+        daily_rows=self.db.conn.execute('SELECT substr(created,1,10) day,COALESCE(SUM(total),0) sales FROM bills WHERE substr(created,1,10)>=? AND substr(created,1,10)<=? GROUP BY substr(created,1,10) ORDER BY day',(start.isoformat(),end.isoformat())).fetchall()
+        self.draw_bar_chart(self.sales_chart,[(r['day'][5:],float(r['sales'])) for r in daily_rows],'Daily Sales (PKR)')
 
     def build_profit(self):
         bar=ttk.Frame(self.profit_tab); bar.pack(fill='x')
@@ -366,7 +414,10 @@ class App(tk.Tk):
         ttk.Label(bar,text='To').pack(side='left'); ttk.Entry(bar,textvariable=self.profit_to,width=14).pack(side='left',padx=4)
         ttk.Button(bar,text='Unlock & View Profit',command=self.show_profit).pack(side='left',padx=6)
         ttk.Button(bar,text='Change Profit Password',command=self.change_password).pack(side='left',padx=6)
-        self.profit_text=ttk.Label(self.profit_tab,text='Private report. Password required.',font=('Segoe UI',13),justify='left'); self.profit_text.pack(anchor='w',pady=20)
+        self.profit_text=ttk.Label(self.profit_tab,text='Private report. Password required.',font=('Segoe UI',13),justify='left'); self.profit_text.pack(anchor='w',pady=12)
+        ttk.Label(self.profit_tab,text='Private Profit Chart (shown after password verification)',font=('Segoe UI',11,'bold')).pack(anchor='w')
+        self.profit_chart=tk.Canvas(self.profit_tab,height=190,bg='white',highlightthickness=1,highlightbackground='#e5b4b4')
+        self.profit_chart.pack(fill='x',pady=5)
         ttk.Label(self.profit_tab,text='Profit is calculated from the purchase and sale prices saved on each bill line.',foreground='#555').pack(anchor='w')
 
     def first_password_setup(self):
@@ -402,6 +453,7 @@ class App(tk.Tk):
         sales=gross_sales-discounts; cost=sum(r['purchase']*r['qty'] for r in rows); profit=sales-cost
         expenses=self.db.conn.execute('SELECT COALESCE(SUM(amount),0) n FROM expenses WHERE substr(created,1,10)>=? AND substr(created,1,10)<=?',(start.isoformat(),end.isoformat())).fetchone()['n']
         self.profit_text.config(text=f"PRIVATE PROFIT REPORT\nPeriod: {start} to {end}\nItems Sold: {sum(r['qty'] for r in rows):,.2f}\nSales: PKR {sales:,.2f}\nCost of Goods Sold: PKR {cost:,.2f}\nGross Profit: PKR {profit:,.2f}\nRecorded Expenses: PKR {expenses:,.2f}\nNET PROFIT (before unrecorded overheads): PKR {profit-expenses:,.2f}\n\nThis report is visible only after password verification.")
+        self.draw_bar_chart(self.profit_chart,[('Gross Profit',profit),('Expenses',expenses),('Net Profit',profit-expenses)],'Private Profit (PKR)')
 
     def auto_backup(self):
         """Create a daily SQLite-consistent backup without touching the live database."""
@@ -417,6 +469,121 @@ class App(tk.Tk):
             for old in backups[30:]: old.unlink(missing_ok=True)
         except Exception:
             pass
+
+    def build_suppliers(self):
+        form=ttk.LabelFrame(self.supplier_tab,text='Supplier Profile / Opening Balance',padding=9); form.pack(fill='x')
+        self.sup_name=tk.StringVar(); self.sup_phone=tk.StringVar(); self.sup_open=tk.StringVar(value='0')
+        for col,(label,var) in enumerate([('Supplier Name',self.sup_name),('Phone',self.sup_phone),('Opening Balance (PKR)',self.sup_open)]):
+            ttk.Label(form,text=label).grid(row=0,column=col,sticky='w',padx=4); ttk.Entry(form,textvariable=var,width=24).grid(row=1,column=col,padx=4,pady=4)
+        ttk.Button(form,text='Save Supplier',command=self.save_supplier).grid(row=1,column=3,padx=8)
+        bar=ttk.Frame(self.supplier_tab); bar.pack(fill='x',pady=6)
+        ttk.Button(bar,text='Record Payment to Selected Supplier',command=self.pay_supplier).pack(side='left',padx=4)
+        ttk.Button(bar,text='Refresh',command=self.refresh_suppliers).pack(side='left',padx=4)
+        ttk.Button(bar,text='Supplier Statement',command=self.supplier_statement).pack(side='left',padx=4)
+        self.supplier_tree=self.tree(self.supplier_tab,('name','phone','opening','purchases','paid','balance'),('Supplier','Phone','Opening','Purchases','Paid','Balance Due'),[220,140,130,130,130,140])
+
+    def save_supplier(self):
+        name=self.sup_name.get().strip()
+        if not name: return messagebox.showwarning('Supplier Name','Enter supplier name.')
+        try: opening=float(self.sup_open.get() or 0)
+        except ValueError: return messagebox.showerror('Invalid Amount','Opening balance must be a number.')
+        if opening<0: return messagebox.showerror('Invalid Amount','Opening balance cannot be negative.')
+        self.db.conn.execute('INSERT INTO suppliers(name,phone,opening_balance) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET phone=excluded.phone,opening_balance=excluded.opening_balance',(name,self.sup_phone.get().strip(),opening)); self.db.conn.commit()
+        self.sup_name.set(''); self.sup_phone.set(''); self.sup_open.set('0'); self.refresh_suppliers()
+        messagebox.showinfo('Saved','Supplier account saved.')
+
+    def refresh_suppliers(self):
+        if not hasattr(self,'supplier_tree'): return
+        self.supplier_tree.delete(*self.supplier_tree.get_children())
+        names={r['name'] for r in self.db.conn.execute('SELECT name FROM suppliers')}
+        names.update(r['supplier'] for r in self.db.conn.execute("SELECT DISTINCT supplier FROM purchases WHERE TRIM(COALESCE(supplier,''))<>''"))
+        for name in sorted(names):
+            sup=self.db.conn.execute('SELECT * FROM suppliers WHERE name=?',(name,)).fetchone()
+            opening=float(sup['opening_balance']) if sup else 0.0
+            phone=sup['phone'] if sup else ''
+            bought=self.db.conn.execute('SELECT COALESCE(SUM(total),0) n FROM purchases WHERE supplier=?',(name,)).fetchone()['n']
+            paid=self.db.conn.execute('SELECT COALESCE(SUM(amount),0) n FROM supplier_payments WHERE supplier=?',(name,)).fetchone()['n']
+            balance=opening+bought-paid
+            self.supplier_tree.insert('','end',iid=name,values=(name,phone,f'{opening:,.2f}',f'{bought:,.2f}',f'{paid:,.2f}',f'{balance:,.2f}'))
+
+    def supplier_statement(self):
+        sel=self.supplier_tree.selection()
+        if not sel:return messagebox.showwarning('Select Supplier','Select a supplier first.')
+        name=sel[0]; win=tk.Toplevel(self); win.title(f'Supplier Statement - {name}'); win.geometry('850x430')
+        ttk.Label(win,text=f'Supplier Ledger: {name}',font=('Segoe UI',13,'bold')).pack(anchor='w',padx=10,pady=8)
+        tree=self.tree(win,('date','type','details','debit','credit','balance'),('Date','Type','Details','Purchase / Debit','Payment / Credit','Balance'),[155,100,230,120,120,120])
+        opening=self.db.conn.execute('SELECT opening_balance FROM suppliers WHERE name=?',(name,)).fetchone()
+        balance=float(opening['opening_balance']) if opening else 0
+        if balance: tree.insert('','end',values=('-', 'Opening','Opening balance',f'{balance:,.2f}','-',f'{balance:,.2f}'))
+        entries=[]
+        entries += [(r['created'],'Purchase',f"{r['item_name']} ({r['qty']:g} {r['unit']})",float(r['total']),0) for r in self.db.conn.execute('SELECT * FROM purchases WHERE supplier=?',(name,))]
+        entries += [(r['created'],'Payment',r['note'] or 'Supplier payment',0,float(r['amount'])) for r in self.db.conn.execute('SELECT * FROM supplier_payments WHERE supplier=?',(name,))]
+        for created,kind,details,debit,credit in sorted(entries,key=lambda x:x[0]):
+            balance+=debit-credit; tree.insert('','end',values=(created,kind,details,f'{debit:,.2f}' if debit else '-',f'{credit:,.2f}' if credit else '-',f'{balance:,.2f}'))
+        ttk.Label(win,text=f'Current balance due: PKR {balance:,.2f}',font=('Segoe UI',11,'bold')).pack(anchor='e',padx=12,pady=8)
+
+    def pay_supplier(self):
+        sel=self.supplier_tree.selection()
+        if not sel: return messagebox.showwarning('Select Supplier','Select a supplier first.')
+        name=sel[0]
+        row=self.db.conn.execute('SELECT opening_balance FROM suppliers WHERE name=?',(name,)).fetchone()
+        opening=float(row['opening_balance']) if row else 0
+        bought=self.db.conn.execute('SELECT COALESCE(SUM(total),0) n FROM purchases WHERE supplier=?',(name,)).fetchone()['n']
+        paid=self.db.conn.execute('SELECT COALESCE(SUM(amount),0) n FROM supplier_payments WHERE supplier=?',(name,)).fetchone()['n']
+        balance=opening+bought-paid
+        amount=simpledialog.askfloat('Supplier Payment',f'{name}\nCurrent balance due: PKR {balance:,.2f}\nPayment amount:',minvalue=0.01,parent=self)
+        if amount is None: return
+        if amount>balance: return messagebox.showerror('Too Much','Payment cannot exceed the current balance due.')
+        self.db.conn.execute('INSERT INTO supplier_payments(supplier,created,amount,note) VALUES(?,?,?,?)',(name,datetime.now().isoformat(timespec='seconds'),amount,'Supplier payment')); self.db.conn.commit(); self.refresh_suppliers()
+        messagebox.showinfo('Payment Saved',f'PKR {amount:,.2f} payment recorded for {name}.')
+
+    def build_customers(self):
+        ttk.Label(self.customer_tab,text='Customer Credit / Outstanding Accounts',font=('Segoe UI',12,'bold')).pack(anchor='w',pady=5)
+        bar=ttk.Frame(self.customer_tab); bar.pack(fill='x')
+        ttk.Button(bar,text='Receive Payment from Selected Customer',command=self.receive_customer_payment).pack(side='left',padx=4)
+        ttk.Button(bar,text='Refresh',command=self.refresh_customers).pack(side='left',padx=4)
+        ttk.Button(bar,text='Customer Statement',command=self.customer_statement).pack(side='left',padx=4)
+        self.customer_tree=self.tree(self.customer_tab,('customer','phone','bills','total','received','balance'),('Customer','Phone','Bills','Total Credit','Received','Balance Due'),[220,150,90,140,140,140])
+
+    def refresh_customers(self):
+        if not hasattr(self,'customer_tree'): return
+        self.customer_tree.delete(*self.customer_tree.get_children())
+        rows=self.db.conn.execute("SELECT customer,phone,COUNT(*) bills,SUM(total) total,SUM(received) received FROM bills WHERE payment_type='Credit' GROUP BY customer,phone ORDER BY customer").fetchall()
+        for i,r in enumerate(rows):
+            balance=float(r['total'] or 0)-float(r['received'] or 0)
+            self.customer_tree.insert('','end',iid=str(i),values=(r['customer'] or 'Walk-in',r['phone'] or '',r['bills'],f"{r['total'] or 0:,.2f}",f"{r['received'] or 0:,.2f}",f'{balance:,.2f}'),tags=(r['customer'] or '',r['phone'] or ''))
+
+    def customer_statement(self):
+        sel=self.customer_tree.selection()
+        if not sel:return messagebox.showwarning('Select Customer','Select a customer first.')
+        vals=self.customer_tree.item(sel[0],'values'); customer,phone=vals[0],vals[1]
+        name_key='' if customer=='Walk-in' else customer
+        win=tk.Toplevel(self); win.title(f'Customer Statement - {customer}'); win.geometry('850x430')
+        ttk.Label(win,text=f'Customer Ledger: {customer}  |  {phone}',font=('Segoe UI',13,'bold')).pack(anchor='w',padx=10,pady=8)
+        tree=self.tree(win,('date','bill','type','total','received','balance'),('Date','Bill No.','Payment Type','Bill Total','Received','Balance'),[155,170,110,120,120,120])
+        rows=self.db.conn.execute("SELECT * FROM bills WHERE COALESCE(customer,'')=? AND COALESCE(phone,'')=? ORDER BY id",(name_key,phone)).fetchall()
+        balance=0
+        for b in rows:
+            due=float(b['total'])-float(b['received']); balance+=due
+            tree.insert('','end',values=(b['created'],b['bill_no'],b['payment_type'],f"{b['total']:,.2f}",f"{b['received']:,.2f}",f"{due:,.2f}"))
+        ttk.Label(win,text=f'Total outstanding: PKR {balance:,.2f}',font=('Segoe UI',11,'bold')).pack(anchor='e',padx=12,pady=8)
+
+    def receive_customer_payment(self):
+        sel=self.customer_tree.selection()
+        if not sel: return messagebox.showwarning('Select Customer','Select a customer first.')
+        vals=self.customer_tree.item(sel[0],'values'); customer,phone=vals[0],vals[1]
+        bills=self.db.conn.execute("SELECT * FROM bills WHERE payment_type='Credit' AND COALESCE(customer,'')=? AND COALESCE(phone,'')=? AND total>received ORDER BY id",(customer if customer!='Walk-in' else '',phone)).fetchall()
+        balance=sum(b['total']-b['received'] for b in bills)
+        amount=simpledialog.askfloat('Customer Collection',f'{customer}\nOutstanding: PKR {balance:,.2f}\nAmount received:',minvalue=0.01,maxvalue=balance,parent=self)
+        if amount is None: return
+        remaining=amount; now=datetime.now().isoformat(timespec='seconds')
+        for b in bills:
+            due=b['total']-b['received']; part=min(due,remaining)
+            if part>0:
+                self.db.conn.execute('UPDATE bills SET received=received+? WHERE id=?',(part,b['id']))
+                self.db.conn.execute('INSERT INTO collections(bill_id,created,amount) VALUES(?,?,?)',(b['id'],now,part)); remaining-=part
+            if remaining<=0: break
+        self.db.conn.commit(); self.refresh_all(); self.refresh_customers(); messagebox.showinfo('Received','Customer payment recorded.')
 
     def build_backup(self):
         ttk.Label(self.backup_tab,text='Automatic backup: one backup per day; keeps the latest 30 files.',font=('Segoe UI',11,'bold')).pack(anchor='w',pady=8)
@@ -471,7 +638,9 @@ class App(tk.Tk):
         if qty<=0 or cost<0:return messagebox.showerror('Invalid Number','Quantity must be above zero and cost cannot be negative.')
         row=self.db.conn.execute('SELECT unit FROM items WHERE name=?',(name,)).fetchone()
         now=datetime.now().isoformat(timespec='seconds'); total=qty*cost
-        self.db.conn.execute('INSERT INTO purchases(created,supplier,item_name,qty,unit,unit_cost,total) VALUES(?,?,?,?,?,?,?)',(now,self.p_supplier.get().strip(),name,qty,row['unit'],cost,total))
+        supplier_name=self.p_supplier.get().strip()
+        if supplier_name: self.db.conn.execute('INSERT OR IGNORE INTO suppliers(name) VALUES(?)',(supplier_name,))
+        self.db.conn.execute('INSERT INTO purchases(created,supplier,item_name,qty,unit,unit_cost,total) VALUES(?,?,?,?,?,?,?)',(now,supplier_name,name,qty,row['unit'],cost,total))
         self.db.conn.execute('UPDATE items SET stock=stock+?,purchase=? WHERE name=?',(qty,cost,name))
         self.db.conn.execute('INSERT INTO stock_log(created,item_name,qty,note) VALUES(?,?,?,?)',(now,name,qty,'Purchase'))
         self.db.conn.commit(); self.p_qty.set('1'); self.p_supplier.set(''); self.refresh_all(); self.refresh_purchases()
@@ -508,23 +677,28 @@ class App(tk.Tk):
         except Exception as e: messagebox.showerror('PDF Failed',str(e))
 
     def refresh_all(self):
-        self.refresh_items(); self.refresh_history(); self.refresh_daily(); self.refresh_dashboard(); self.refresh_purchases()
+        self.refresh_items(); self.refresh_history(); self.refresh_daily(); self.refresh_dashboard(); self.refresh_purchases(); self.refresh_suppliers(); self.refresh_customers()
         if hasattr(self,'bill_item_combo'):
             names=[r['name'] for r in self.db.conn.execute('SELECT name FROM items ORDER BY name')]; self.bill_item_combo['values']=names
             if self.bill_item.get() not in names:self.bill_item.set(names[0] if names else '')
 
     def refresh_items(self):
-        if not hasattr(self,'items_tree'):return
+        if not hasattr(self,'items_tree'): return
         self.items_tree.delete(*self.items_tree.get_children())
-        term=self.item_search.get().strip().lower() if hasattr(self,'item_search') else ''
         rows=self.db.conn.execute('SELECT * FROM items ORDER BY name').fetchall()
+        term=self.item_search.get().strip().casefold() if hasattr(self,'item_search') else ''
+        mode=self.stock_filter.get() if hasattr(self,'stock_filter') else 'All'
+        threshold=float(self.db.setting('low_stock_level') or 5)
         shown=0
         for r in rows:
-            if term and term not in r['name'].lower(): continue
-            self.items_tree.insert('','end',values=(r['name'],r['unit'],f"{r['purchase']:.2f}",f"{r['sale']:.2f}",f"{r['stock']:g}"))
+            searchable=' '.join([str(r['name']),str(r['item_code'] or ''),str(r['category'] or ''),str(r['unit'])]).casefold()
+            if term and term not in searchable: continue
+            if mode=='Low' and not (0 < r['stock'] <= threshold): continue
+            if mode=='Out' and r['stock']>0: continue
+            if mode=='Over' and (not r['max_stock'] or r['stock']<=r['max_stock']): continue
+            self.items_tree.insert('','end',values=(r['name'],r['item_code'] or '',r['category'] or 'General',r['unit'],f"{r['purchase']:.2f}",f"{r['sale']:.2f}",f"{r['stock']:g}",f"{r['max_stock']:g}"))
             shown+=1
-        if hasattr(self,'item_count'):
-            self.item_count.config(text=f'Showing {shown} of {len(rows)} items')
+        if hasattr(self,'items_count'): self.items_count.config(text=f'{shown} / {len(rows)} items')
 
     def refresh_dashboard(self):
         if not hasattr(self,'dash_text'):return
