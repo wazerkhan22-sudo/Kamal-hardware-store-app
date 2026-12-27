@@ -27,7 +27,25 @@ jobs:
         run: |
           flutter create --platforms=android --org=org.kamalkhan --project-name=kamalhardware android_template
           cp -R android_template/android android_app/android
-          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android_app/android/app/build.gradle.kts
+
+      - name: Set Android compile SDK 36
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android_app/android/app")
+          files = list(p.glob("build.gradle*"))
+          assert files, "Gradle file not found"
+          for f in files:
+              lines = f.read_text().splitlines()
+              for i, line in enumerate(lines):
+                  if line.strip().startswith("compileSdk"):
+                      lines[i] = "    compileSdk = 36" if f.suffix == ".kts" else "    compileSdkVersion 36"
+                      f.write_text("\n".join(lines) + "\n")
+                      print("Updated:", f)
+                      break
+              else:
+                  raise Exception("compileSdk line not found in " + str(f))
+          PY
 
       - name: Build APK
         working-directory: android_app
