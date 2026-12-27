@@ -26,10 +26,10 @@ class ShopDB {
     final path = await getDatabasesPath();
     _db = await openDatabase(
       p.join(path, 'kamal_hardware.db'),
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,unit TEXT NOT NULL,price REAL NOT NULL,stock REAL NOT NULL,category TEXT NOT NULL DEFAULT "")');
-        await db.execute('CREATE TABLE bills(id INTEGER PRIMARY KEY AUTOINCREMENT,bill_no TEXT NOT NULL,customer TEXT,date TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,paid REAL NOT NULL DEFAULT 0)');
+        await db.execute('CREATE TABLE bills(id INTEGER PRIMARY KEY AUTOINCREMENT,bill_no TEXT NOT NULL,customer TEXT,date TEXT NOT NULL,total REAL NOT NULL,discount REAL NOT NULL DEFAULT 0,discount_percent REAL NOT NULL DEFAULT 0,paid REAL NOT NULL DEFAULT 0)');
         await db.execute('CREATE TABLE bill_items(id INTEGER PRIMARY KEY AUTOINCREMENT,bill_id INTEGER NOT NULL,item_name TEXT NOT NULL,qty REAL NOT NULL,unit TEXT NOT NULL,price REAL NOT NULL,total REAL NOT NULL)');
         await db.execute('CREATE TABLE customers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT "")');
         await db.execute('CREATE TABLE suppliers(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT "")');
@@ -47,6 +47,9 @@ class ShopDB {
           await db.execute('CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY AUTOINCREMENT,supplier TEXT,date TEXT NOT NULL,total REAL NOT NULL,note TEXT NOT NULL DEFAULT "")');
           await db.execute('CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,date TEXT NOT NULL,amount REAL NOT NULL)');
           await db.execute('CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT,customer TEXT NOT NULL,date TEXT NOT NULL,amount REAL NOT NULL,note TEXT NOT NULL DEFAULT "")');
+        }
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE bills ADD COLUMN discount_percent REAL NOT NULL DEFAULT 0');
         }
       },
     );
@@ -80,7 +83,7 @@ class ShopDB {
 
   Future<void> createBill({required String customer,
     required List<CartLine> cart, required double discount,
-    required double paid}) async {
+    required double discountPercent, required double paid}) async {
     final db = await database;
     final now = DateTime.now();
     final subtotal = cart.fold<double>(0, (s, e) => s + e.total);
@@ -96,7 +99,7 @@ class ShopDB {
       }
       final billId = await txn.insert('bills', {
         'bill_no': billNo, 'customer': customer, 'date': now.toIso8601String(),
-        'total': total, 'discount': discount, 'paid': paid,
+        'total': total, 'discount': discount, 'discount_percent': discountPercent, 'paid': paid,
       });
       for (final line in cart) {
         await txn.insert('bill_items', {
@@ -340,7 +343,9 @@ class _BillingPageState extends State<BillingPage> {
   @override
   void initState() { super.initState(); load(); }
   double get subtotal => cart.fold(0, (s, e) => s + e.total);
-  double get total => (subtotal - (double.tryParse(discount.text) ?? 0)).clamp(0, double.infinity).toDouble();
+  double get discountPercent => (double.tryParse(discount.text) ?? 0).clamp(0, 100).toDouble();
+  double get discountAmount => subtotal * discountPercent / 100;
+  double get total => (subtotal - discountAmount).clamp(0, double.infinity).toDouble();
   void add() {
     final id = selected, q = double.tryParse(qty.text);
     if (id == null || q == null || q <= 0) return;
@@ -354,12 +359,14 @@ class _BillingPageState extends State<BillingPage> {
   }
   Future<void> save() async {
     if (cart.isEmpty) return;
-    final disc = double.tryParse(discount.text) ?? 0, p = double.tryParse(paid.text) ?? 0;
-    if (disc < 0 || disc > subtotal || p < 0 || p > total) {
+    final discPercent = double.tryParse(discount.text) ?? 0;
+    final disc = subtotal * discPercent / 100;
+    final p = double.tryParse(paid.text) ?? 0;
+    if (discPercent < 0 || discPercent > 100 || p < 0 || p > total) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Check discount and paid amount'))); return;
     }
     try {
-      await ShopDB.instance.createBill(customer: customer.text.trim(), cart: cart, discount: disc, paid: p);
+      await ShopDB.instance.createBill(customer: customer.text.trim(), cart: cart, discount: disc, discountPercent: discPercent, paid: p);
       if (!mounted) return;
       setState(() { cart.clear(); customer.clear(); discount.text = '0'; paid.text = '0'; selected = null; });
       await load();
@@ -382,7 +389,8 @@ class _BillingPageState extends State<BillingPage> {
     ...cart.asMap().entries.map((e) => Card(child: ListTile(
       title: Text(e.value.name), subtitle: Text('${e.value.qty} ${e.value.unit} × ${e.value.price} = ${money.format(e.value.total)}'),
       trailing: IconButton(icon: const Icon(Icons.delete), onPressed: () => setState(() => cart.removeAt(e.key)))))),
-    field(discount, 'Discount (PKR)', number: true),
+    field(discount, 'Discount (%)', number: true, onChanged: (_) => setState(() {})),
+    Text('Discount Amount: ${money.format(discountAmount)} PKR'),
     field(paid, 'Amount Received (PKR)', number: true),
     const SizedBox(height: 8),
     Text('Subtotal: ${money.format(subtotal)} PKR'),
@@ -410,7 +418,7 @@ class _HistoryPageState extends State<HistoryPage> {
       pw.Text('Date: ${bill['date']}'), pw.SizedBox(height: 10),
       pw.Table.fromTextArray(headers: ['Item','Qty','Price','Total'],
         data: lines.map((x) => [x['item_name'].toString(), x['qty'].toString(), x['price'].toString(), x['total'].toString()]).toList()),
-      pw.SizedBox(height: 10), pw.Text('Discount: ${bill['discount']} PKR'),
+      pw.SizedBox(height: 10), pw.Text('Discount: ${bill['discount_percent'] ?? 0}% (${bill['discount']} PKR)'),
       pw.Text('Grand Total: ${bill['total']} PKR', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
       pw.Text('Paid: ${bill['paid']} PKR'),
       pw.Text('Balance: ${((bill['total'] as num) - (bill['paid'] as num)).toStringAsFixed(2)} PKR'),
@@ -551,8 +559,8 @@ class _ToolPageState extends State<ToolPage> {
       style: const TextStyle(fontWeight: FontWeight.bold))));
 }
 
-Widget field(TextEditingController c, String label, {bool number = false}) =>
+Widget field(TextEditingController c, String label, {bool number = false, ValueChanged<String>? onChanged}) =>
   Padding(padding: const EdgeInsets.only(bottom: 10),
-    child: TextField(controller: c,
+    child: TextField(controller: c, onChanged: onChanged,
       keyboardType: number ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
       decoration: InputDecoration(labelText: label, border: const OutlineInputBorder())));
