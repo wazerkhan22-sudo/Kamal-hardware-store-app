@@ -165,8 +165,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int index = 0;
-  final pages = const [DashboardPage(), InventoryPage(), BillingPage(),
-    HistoryPage(), MorePage()];
+  int refreshVersion = 0;
   final labels = const ['Home', 'Stock', 'New Bill', 'History', 'More'];
   final icons = const [Icons.dashboard, Icons.inventory_2,
     Icons.point_of_sale, Icons.history, Icons.menu];
@@ -174,10 +173,19 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text(shopName, style: TextStyle(fontSize: 16)),
       centerTitle: true),
-    body: IndexedStack(index: index, children: pages),
+    body: IndexedStack(index: index, children: [
+      DashboardPage(key: ValueKey('dashboard-$refreshVersion')),
+      InventoryPage(key: ValueKey('inventory-$refreshVersion')),
+      const BillingPage(key: ValueKey('billing-page')),
+      HistoryPage(key: ValueKey('history-$refreshVersion')),
+      const MorePage(key: ValueKey('more-page')),
+    ]),
     bottomNavigationBar: NavigationBar(
       selectedIndex: index,
-      onDestinationSelected: (v) => setState(() => index = v),
+      onDestinationSelected: (v) => setState(() {
+        index = v;
+        refreshVersion++;
+      }),
       destinations: List.generate(5, (i) => NavigationDestination(
         icon: Icon(icons[i]), label: labels[i])),
     ),
@@ -196,8 +204,11 @@ class _DashboardPageState extends State<DashboardPage> {
     final b = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM bills')) ?? 0;
     final s = await db.rawQuery('SELECT COALESCE(SUM(total),0) v FROM bills');
     final e = await db.rawQuery('SELECT COALESCE(SUM(amount),0) v FROM expenses');
-    return {'items': a, 'bills': b, 'sales': (s.first['v'] as num).toDouble(),
-      'expenses': (e.first['v'] as num).toDouble()};
+    final low = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM items WHERE stock <= 5')) ?? 0;
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final td = await db.rawQuery("SELECT COALESCE(SUM(total),0) v FROM bills WHERE date(date)=?", [today]);
+    return {'items': a, 'bills': b, 'low': low, 'today': (td.first['v'] as num).toDouble(),
+      'sales': (s.first['v'] as num).toDouble(), 'expenses': (e.first['v'] as num).toDouble()};
   }
   @override
   Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
@@ -214,6 +225,8 @@ class _DashboardPageState extends State<DashboardPage> {
           stat('Bills', '${d['bills'] ?? 0}', Icons.receipt_long),
           stat('Total Sales', '${money.format(d['sales'] ?? 0)} PKR', Icons.payments),
           stat('Expenses', '${money.format(d['expenses'] ?? 0)} PKR', Icons.money_off),
+          stat('Today Sales', '${money.format(d['today'] ?? 0)} PKR', Icons.today),
+          stat('Low Stock Items', '${d['low'] ?? 0}', Icons.warning_amber),
         ]),
         const SizedBox(height: 18),
         const Text('Quick information', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
@@ -235,6 +248,7 @@ class InventoryPage extends StatefulWidget {
   State<InventoryPage> createState() => _InventoryPageState();
 }
 class _InventoryPageState extends State<InventoryPage> {
+  final search = TextEditingController();
   Future<void> refresh() async { if (mounted) setState(() {}); }
   Future<void> editItem([Map<String, dynamic>? item]) async {
     final name = TextEditingController(text: item?['name'] ?? '');
@@ -282,13 +296,19 @@ class _InventoryPageState extends State<InventoryPage> {
       builder: (context, snap) {
         final list = snap.data ?? [];
         if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-        if (list.isEmpty) return const Center(child: Text('No items. Add your first item.'));
-        return ListView.builder(padding: const EdgeInsets.only(bottom: 85),
-          itemCount: list.length, itemBuilder: (ctx, i) {
-            final x = list[i];
+        final q = search.text.trim().toLowerCase();
+        final filtered = list.where((x) => ('${x['name']} ${x['category']}').toLowerCase().contains(q)).toList();
+        return Column(children: [
+          Padding(padding: const EdgeInsets.fromLTRB(12, 12, 12, 4), child: TextField(
+            controller: search, onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search item or category', border: OutlineInputBorder()))),
+          Expanded(child: list.isEmpty ? const Center(child: Text('No items. Add your first item.')) : filtered.isEmpty ? const Center(child: Text('No matching item found.')) : ListView.builder(padding: const EdgeInsets.only(bottom: 85),
+          itemCount: filtered.length, itemBuilder: (ctx, i) {
+            final x = filtered[i];
+            final low = (x['stock'] as num).toDouble() <= 5;
             return Card(margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: ListTile(title: Text('${x['name']}'),
-                subtitle: Text('Category: ${x['category']}  |  ${x['price']} PKR  |  Stock: ${x['stock']} ${x['unit']}'),
+                subtitle: Text('Category: ${x['category']}  |  ${x['price']} PKR  |  Stock: ${x['stock']} ${x['unit']}${low ? '  •  LOW STOCK' : ''}'),
                 trailing: PopupMenuButton<String>(onSelected: (v) async {
                   if (v == 'edit') await editItem(x);
                   if (v == 'stock') await addStock(x);
@@ -300,7 +320,8 @@ class _InventoryPageState extends State<InventoryPage> {
                   PopupMenuItem(value: 'stock', child: Text('Add Stock')),
                   PopupMenuItem(value: 'delete', child: Text('Delete')),
                 ])));
-          });
+          })),
+        ]);
       }));
 }
 
@@ -378,6 +399,7 @@ class HistoryPage extends StatefulWidget {
   State<HistoryPage> createState() => _HistoryPageState();
 }
 class _HistoryPageState extends State<HistoryPage> {
+  final search = TextEditingController();
   Future<void> printBill(Map<String, dynamic> bill) async {
     final lines = await ShopDB.instance.billDetails(bill['id'] as int);
     final doc = pw.Document();
@@ -401,17 +423,23 @@ class _HistoryPageState extends State<HistoryPage> {
     future: ShopDB.instance.rows('bills'), builder: (context, snap) {
       final data = snap.data ?? [];
       if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-      if (data.isEmpty) return const Center(child: Text('No bills yet.'));
-      return ListView.builder(itemCount: data.length, itemBuilder: (ctx, i) {
-        final b = data[i];
+      final q = search.text.trim().toLowerCase();
+      final filtered = data.where((b) => ('${b['bill_no']} ${b['customer'] ?? ''} ${b['date']}').toLowerCase().contains(q)).toList();
+      return Column(children: [
+        Padding(padding: const EdgeInsets.all(12), child: TextField(
+          controller: search, onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search bill number or customer', border: OutlineInputBorder()))),
+        Expanded(child: data.isEmpty ? const Center(child: Text('No bills yet.')) : filtered.isEmpty ? const Center(child: Text('No matching bill found.')) : ListView.builder(itemCount: filtered.length, itemBuilder: (ctx, i) {
+        final b = filtered[i];
         return Card(child: ListTile(leading: const Icon(Icons.receipt),
           title: Text('Bill ${b['bill_no']}'),
-          subtitle: Text('${b['customer'] ?? ''}\n${b['date']}'),
+          subtitle: Text('${b['customer'] ?? ''}\n${b['date']}\nPaid: ${money.format(b['paid'])}  |  Due: ${money.format((b['total'] as num) - (b['paid'] as num))} PKR'),
           isThreeLine: true, trailing: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             Text('${money.format(b['total'])} PKR'),
             IconButton(onPressed: () => printBill(b), icon: const Icon(Icons.print, size: 20)),
           ])));
-      });
+        })),
+      ]);
     });
 }
 
@@ -470,7 +498,10 @@ class _ToolPageState extends State<ToolPage> {
       body: FutureBuilder<Map<String, double>>(future: report(), builder: (ctx, snap) {
         final r = snap.data ?? {};
         return ListView(padding: const EdgeInsets.all(16), children: [
-          reportRow('Total Sales', r['sales'] ?? 0),
+          reportRow('Today Sales', r['today'] ?? 0),
+          reportRow('This Week Sales', r['week'] ?? 0),
+          reportRow('This Month Sales', r['month'] ?? 0),
+          reportRow('All-Time Sales', r['sales'] ?? 0),
           reportRow('Expenses', r['expenses'] ?? 0),
           reportRow('Purchases', r['purchases'] ?? 0),
           reportRow('Payments Received', r['payments'] ?? 0),
@@ -501,8 +532,19 @@ class _ToolPageState extends State<ToolPage> {
       final r = await db.rawQuery('SELECT COALESCE(SUM($column),0) v FROM $table');
       return (r.first['v'] as num).toDouble();
     }
+    final now = DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(now);
+    final weekStart = DateFormat('yyyy-MM-dd').format(now.subtract(Duration(days: now.weekday - 1)));
+    final monthStart = DateFormat('yyyy-MM-01').format(now);
+    Future<double> salesSince(String date) async {
+      final r = await db.rawQuery('SELECT COALESCE(SUM(total),0) v FROM bills WHERE date(date) >= ?', [date]);
+      return (r.first['v'] as num).toDouble();
+    }
+    final todayRow = await db.rawQuery('SELECT COALESCE(SUM(total),0) v FROM bills WHERE date(date)=?', [today]);
     return {'sales': await sum('bills','total'), 'expenses': await sum('expenses','amount'),
-      'purchases': await sum('purchases','total'), 'payments': await sum('payments','amount')};
+      'purchases': await sum('purchases','total'), 'payments': await sum('payments','amount'),
+      'today': (todayRow.first['v'] as num).toDouble(), 'week': await salesSince(weekStart),
+      'month': await salesSince(monthStart)};
   }
   Widget reportRow(String label, double value) => Card(child: ListTile(
     title: Text(label), trailing: Text('${money.format(value)} PKR',
