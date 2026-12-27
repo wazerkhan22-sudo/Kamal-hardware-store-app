@@ -27,6 +27,7 @@ jobs:
         run: |
           flutter create --platforms=android --org=org.kamalkhan --project-name=kamalhardware android_template
           cp -R android_template/android android_app/android
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android_app/android/app/build.gradle.kts
 
       - name: Build APK
         working-directory: android_app
