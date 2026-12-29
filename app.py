@@ -157,8 +157,10 @@ class App(tk.Tk):
     def build_dashboard(self):
         ttk.Label(self.dashboard,text='Store Overview',font=('Segoe UI',16,'bold')).pack(anchor='w',pady=(0,12))
         self.dash_text=ttk.Label(self.dashboard,text='',font=('Segoe UI',13),justify='left'); self.dash_text.pack(anchor='w',pady=8)
-        ttk.Button(self.dashboard,text='Refresh',command=self.refresh_all).pack(anchor='w',pady=8)
-        ttk.Label(self.dashboard,text='Data is saved automatically on this computer.',foreground='#555').pack(anchor='w',pady=12)
+        actions=ttk.Frame(self.dashboard); actions.pack(anchor='w',pady=8)
+        ttk.Button(actions,text='Refresh Dashboard',command=self.refresh_all).pack(side='left',padx=(0,8))
+        ttk.Button(actions,text='Export All Accounts to Excel',command=self.export_excel).pack(side='left',padx=4)
+        ttk.Label(self.dashboard,text='Data is saved automatically on this computer. Excel export creates a separate report and does not change store data.',foreground='#555').pack(anchor='w',pady=12)
 
     def build_items(self):
         form=ttk.LabelFrame(self.items_tab,text='Add / Edit Item',padding=10); form.pack(fill='x')
@@ -261,6 +263,8 @@ class App(tk.Tk):
         ttk.Label(add,text='Item Name / Code / Barcode').grid(row=0,column=0); self.bill_item_combo=ttk.Combobox(add,textvariable=self.bill_item,width=32,state='normal'); self.bill_item_combo.grid(row=1,column=0,padx=5); self.bill_item_combo.bind('<KeyRelease>',self.filter_bill_items)
         ttk.Label(add,text='Quantity').grid(row=0,column=1); ttk.Entry(add,textvariable=self.bill_qty,width=12).grid(row=1,column=1,padx=5)
         ttk.Button(add,text='Add to Bill',command=self.add_bill_line).grid(row=1,column=2,padx=8)
+        # Most USB barcode scanners type the code and send Enter; this adds the scanned item.
+        self.bill_item_combo.bind('<Return>',self.scan_barcode_enter)
         self.cart_tree=self.tree(self.bill_tab,('item','qty','unit','price','total'),('Item','Quantity','Unit','Sale Price','Total'),[300,120,100,140,140],height=10)
         bottom=ttk.Frame(self.bill_tab); bottom.pack(fill='x',pady=6)
         self.bill_total=ttk.Label(bottom,text='Grand Total: PKR 0.00',font=('Segoe UI',15,'bold')); self.bill_total.pack(side='left')
@@ -268,6 +272,12 @@ class App(tk.Tk):
         ttk.Button(bottom,text='Remove Selected',command=self.remove_bill_line).pack(side='right',padx=4)
         ttk.Button(bottom,text='Save Bill & Print',command=self.save_bill).pack(side='right',padx=4)
         self.cart=[]
+
+    def scan_barcode_enter(self,event=None):
+        self.add_bill_line()
+        self.bill_item.set('')
+        self.filter_bill_items()
+        return 'break'
 
     def filter_bill_items(self,event=None):
         term=self.bill_item.get().strip().casefold()
@@ -352,7 +362,12 @@ class App(tk.Tk):
 
     def build_history(self):
         bar=ttk.Frame(self.history_tab); bar.pack(fill='x')
-        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left')
+        ttk.Label(bar,text='Search bill / customer / phone / date:').pack(side='left',padx=(2,5))
+        self.history_search=tk.StringVar()
+        search=ttk.Entry(bar,textvariable=self.history_search,width=30); search.pack(side='left',padx=4)
+        self.history_search.trace_add('write',lambda *_:self.refresh_history())
+        ttk.Button(bar,text='Clear',command=lambda:self.history_search.set('')).pack(side='left',padx=3)
+        ttk.Button(bar,text='Refresh',command=self.refresh_history).pack(side='left',padx=3)
         ttk.Button(bar,text='Print Selected Bill',command=self.print_selected_bill).pack(side='left',padx=6)
         ttk.Button(bar,text='Receive Payment',command=self.receive_payment).pack(side='left',padx=6)
         self.history_tree=self.tree(self.history_tab,('bill','date','customer','type','total','received','balance'),('Bill No.','Date','Customer','Payment','Total','Received','Balance'),[180,180,160,90,120,120,120])
@@ -360,7 +375,10 @@ class App(tk.Tk):
     def refresh_history(self):
         if not hasattr(self,'history_tree'):return
         self.history_tree.delete(*self.history_tree.get_children())
+        term=self.history_search.get().strip().casefold() if hasattr(self,'history_search') else ''
         for b in self.db.conn.execute('SELECT * FROM bills ORDER BY id DESC'):
+            searchable=' '.join(str(b[k] or '') for k in ('bill_no','created','customer','phone','payment_type')).casefold()
+            if term and term not in searchable: continue
             self.history_tree.insert('','end',iid=str(b['id']),values=(b['bill_no'],b['created'],b['customer'],b['payment_type'],f"{b['total']:.2f}",f"{b['received']:.2f}",f"{b['total']-b['received']:.2f}"))
 
     def print_selected_bill(self):
@@ -588,8 +606,65 @@ class App(tk.Tk):
     def build_backup(self):
         ttk.Label(self.backup_tab,text='Automatic backup: one backup per day; keeps the latest 30 files.',font=('Segoe UI',11,'bold')).pack(anchor='w',pady=8)
         ttk.Button(self.backup_tab,text='Create Backup Now',command=self.manual_backup).pack(anchor='w',pady=6)
+        ttk.Button(self.backup_tab,text='Export All Data to Excel',command=self.export_excel).pack(anchor='w',pady=6)
         ttk.Button(self.backup_tab,text='Restore Backup',command=self.restore_backup).pack(anchor='w',pady=6)
         ttk.Label(self.backup_tab,text='Restore replaces current records. A safety copy is created first.',foreground='#991b1b').pack(anchor='w',pady=8)
+
+    def export_excel(self):
+        # Export readable copies of store records; never modify the live database.
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment
+            from openpyxl.utils import get_column_letter
+            target=filedialog.asksaveasfilename(title='Save Complete Store Excel Report',defaultextension='.xlsx',initialfile=f'KamalHardware_Report_{datetime.now():%Y%m%d_%H%M}.xlsx',filetypes=[('Excel Workbook','*.xlsx')])
+            if not target:return
+            wb=Workbook(); wb.remove(wb.active)
+            sheets=[
+                ('Items','SELECT id,name,item_code,category,unit,purchase,sale,stock,max_stock FROM items ORDER BY name'),
+                ('Bills','SELECT id,bill_no,created,customer,phone,payment_type,subtotal,discount,total,received,(total-received) AS balance FROM bills ORDER BY id'),
+                ('Bill Items','SELECT bl.id,b.bill_no,b.created,b.customer,bl.item_name,bl.qty,bl.unit,bl.purchase,bl.sale,bl.total FROM bill_lines bl LEFT JOIN bills b ON b.id=bl.bill_id ORDER BY bl.id'),
+                ('Purchases','SELECT id,created,supplier,item_name,qty,unit,unit_cost,total FROM purchases ORDER BY id'),
+                ('Expenses','SELECT id,created,category,note,amount FROM expenses ORDER BY id'),
+                ('Supplier Payments','SELECT id,supplier,created,amount,note FROM supplier_payments ORDER BY id'),
+                ('Collections','SELECT id,bill_id,created,amount FROM collections ORDER BY id'),
+            ]
+            for title,sql in sheets:
+                ws=wb.create_sheet(title)
+                cur=self.db.conn.execute(sql)
+                headers=[d[0] for d in cur.description]
+                ws.append(headers)
+                for row in cur.fetchall(): ws.append([row[h] for h in headers])
+                ws.freeze_panes='A2'; ws.auto_filter.ref=ws.dimensions
+                for cell in ws[1]:
+                    cell.font=Font(bold=True,color='FFFFFF'); cell.fill=PatternFill('solid',fgColor='B91C1C'); cell.alignment=Alignment(horizontal='center')
+                for col in ws.columns:
+                    letter=get_column_letter(col[0].column)
+                    width=min(34,max(12,max((len(str(c.value or '')) for c in col),default=10)+2))
+                    ws.column_dimensions[letter].width=width
+            # Supplier balances
+            ws=wb.create_sheet('Supplier Balances'); ws.append(['Supplier','Phone','Opening Balance','Purchases','Paid','Balance Due'])
+            for sup in self.db.conn.execute('SELECT * FROM suppliers ORDER BY name'):
+                bought=self.db.conn.execute('SELECT COALESCE(SUM(total),0) n FROM purchases WHERE supplier=?',(sup['name'],)).fetchone()['n']
+                paid=self.db.conn.execute('SELECT COALESCE(SUM(amount),0) n FROM supplier_payments WHERE supplier=?',(sup['name'],)).fetchone()['n']
+                ws.append([sup['name'],sup['phone'],sup['opening_balance'],bought,paid,sup['opening_balance']+bought-paid])
+            # Customer credit balances
+            ws=wb.create_sheet('Customer Balances'); ws.append(['Customer','Phone','Bills','Total Credit','Received','Balance Due'])
+            rows=self.db.conn.execute("SELECT customer,phone,COUNT(*) bills,SUM(total) total,SUM(received) received FROM bills WHERE payment_type='Credit' GROUP BY customer,phone ORDER BY customer").fetchall()
+            for r in rows: ws.append([r['customer'],r['phone'],r['bills'],r['total'] or 0,r['received'] or 0,(r['total'] or 0)-(r['received'] or 0)])
+            for ws in wb.worksheets:
+                ws.freeze_panes='A2'; ws.auto_filter.ref=ws.dimensions
+                for cell in ws[1]:
+                    cell.font=Font(bold=True,color='FFFFFF'); cell.fill=PatternFill('solid',fgColor='B91C1C')
+                for col in ws.columns:
+                    letter=get_column_letter(col[0].column)
+                    width=min(34,max(12,max((len(str(c.value or '')) for c in col),default=10)+2))
+                    ws.column_dimensions[letter].width=width
+            wb.save(target)
+            messagebox.showinfo('Excel Export Complete',f'All available store records exported successfully:\n{target}')
+        except ImportError:
+            messagebox.showerror('Excel Feature Missing','Excel export library is not installed. Please rebuild the Windows app.')
+        except Exception as e:
+            messagebox.showerror('Excel Export Failed',str(e))
 
     def manual_backup(self):
         folder=filedialog.askdirectory(title='Choose backup folder')
@@ -707,7 +782,10 @@ class App(tk.Tk):
         stock_value=self.db.conn.execute('SELECT COALESCE(SUM(stock*purchase),0) n FROM items').fetchone()['n']
         low=self.db.conn.execute('SELECT name,stock FROM items WHERE stock<=? ORDER BY stock,name',(float(self.db.setting('low_stock_level') or 5),)).fetchall()
         lowtxt=', '.join(f"{r['name']} ({r['stock']:g})" for r in low) if low else 'None'
-        self.dash_text.config(text=f"Today's Date: {today}\nItems in Inventory: {count}\nTotal Stock Quantity: {stock:g}\nEstimated Stock Cost Value: PKR {stock_value:,.2f}\nToday's Bills: {len(rows)}\nToday's Sales: PKR {sales:,.2f}\nLOW STOCK ALERT (threshold {self.db.setting('low_stock_level') or '5'}): {lowtxt}")
+        collected=self.db.conn.execute("SELECT COALESCE(SUM(amount),0) n FROM collections WHERE substr(created,1,10)=?",(today,)).fetchone()['n']
+        expenses=self.db.conn.execute("SELECT COALESCE(SUM(amount),0) n FROM expenses WHERE substr(created,1,10)=?",(today,)).fetchone()['n']
+        due=self.db.conn.execute("SELECT COALESCE(SUM(total-received),0) n FROM bills WHERE payment_type='Credit'").fetchone()['n']
+        self.dash_text.config(text=f"TODAY'S STORE OVERVIEW\nDate: {today}\nItems in Inventory: {count}\nTotal Stock Quantity: {stock:g}\nEstimated Stock Cost Value: PKR {stock_value:,.2f}\nToday's Bills: {len(rows)}\nToday's Sales: PKR {sales:,.2f}\nToday's Collections: PKR {collected:,.2f}\nToday's Expenses: PKR {expenses:,.2f}\nTotal Customer Credit Due: PKR {due:,.2f}\nLow / Out of Stock Items: {len(low)}\nLOW STOCK ALERT (threshold {self.db.setting('low_stock_level') or '5'}): {lowtxt}")
 
 if __name__=='__main__':
     App().mainloop()
