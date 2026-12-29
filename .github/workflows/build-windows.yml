@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyInstaller
-        run: python -m pip install --upgrade pip pyinstaller
+       run: python -m pip install --upgrade pip pyinstaller reportlab openpyxl
       - name: Build desktop EXE
         run: pyinstaller --noconfirm --clean --onefile --windowed --name KamalHardwareStore app.py
       - name: Upload Windows application
