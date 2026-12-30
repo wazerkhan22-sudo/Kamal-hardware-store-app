@@ -254,11 +254,24 @@ class App(tk.Tk):
 
     def build_bill(self):
         top=ttk.Frame(self.bill_tab); top.pack(fill='x')
-        self.customer=tk.StringVar(); self.customer_phone=tk.StringVar(); self.payment=tk.StringVar(value='Cash'); self.bill_item=tk.StringVar(); self.bill_qty=tk.StringVar(value='1'); self.bill_discount=tk.StringVar(value='0')
+        self.customer=tk.StringVar(); self.customer_phone=tk.StringVar()
+        self.payment=tk.StringVar(value='Cash'); self.bill_item=tk.StringVar()
+        self.bill_qty=tk.StringVar(value='1'); self.bill_discount=tk.StringVar(value='0')
+        self.bill_received=tk.StringVar(value='0')
         for label,var in [('Customer Name',self.customer),('Customer Phone',self.customer_phone)]:
             ttk.Label(top,text=label).pack(side='left',padx=(4,2)); ttk.Entry(top,textvariable=var,width=20).pack(side='left',padx=3)
-        ttk.Label(top,text='Payment').pack(side='left',padx=(8,2)); ttk.Combobox(top,textvariable=self.payment,values=['Cash','Credit'],state='readonly',width=10).pack(side='left')
-        ttk.Label(top,text='Discount (PKR)').pack(side='left',padx=(8,2)); ttk.Entry(top,textvariable=self.bill_discount,width=9).pack(side='left')
+        ttk.Label(top,text='Payment Default').pack(side='left',padx=(8,2))
+        payment_box=ttk.Combobox(top,textvariable=self.payment,values=['Cash','Credit'],state='readonly',width=9)
+        payment_box.pack(side='left')
+        payment_box.bind('<<ComboboxSelected>>',self.payment_default_changed)
+        ttk.Label(top,text='Discount (PKR)').pack(side='left',padx=(8,2))
+        ttk.Entry(top,textvariable=self.bill_discount,width=9).pack(side='left')
+        ttk.Label(top,text='Received (PKR)').pack(side='left',padx=(8,2))
+        ttk.Entry(top,textvariable=self.bill_received,width=11).pack(side='left')
+        self.bill_balance_label=ttk.Label(self.bill_tab,text='Grand Total: PKR 0.00   Received: PKR 0.00   Balance Due: PKR 0.00',font=('Segoe UI',11,'bold'))
+        self.bill_balance_label.pack(anchor='w',pady=(5,0))
+        self.bill_discount.trace_add('write',lambda *_:self.refresh_cart())
+        self.bill_received.trace_add('write',lambda *_:self.refresh_cart())
         add=ttk.LabelFrame(self.bill_tab,text='Add Item to Bill',padding=8); add.pack(fill='x',pady=10)
         ttk.Label(add,text='Item Name / Code / Barcode').grid(row=0,column=0); self.bill_item_combo=ttk.Combobox(add,textvariable=self.bill_item,width=32,state='normal'); self.bill_item_combo.grid(row=1,column=0,padx=5); self.bill_item_combo.bind('<KeyRelease>',self.filter_bill_items)
         ttk.Label(add,text='Quantity').grid(row=0,column=1); ttk.Entry(add,textvariable=self.bill_qty,width=12).grid(row=1,column=1,padx=5)
@@ -298,15 +311,35 @@ class App(tk.Tk):
         already=sum(x['qty'] for x in self.cart if x['name']==name)
         if qty+already>row['stock']:return messagebox.showerror('Insufficient Stock',f'Available stock: {row["stock"]} {row["unit"]}')
         self.cart.append({'name':name,'qty':qty,'unit':row['unit'],'purchase':row['purchase'],'sale':row['sale'],'total':qty*row['sale']})
+        # With Cash selected, prefill the full bill when no amount has been entered yet.
+        try: current_received=float(self.bill_received.get() or 0)
+        except ValueError: current_received=0
+        if self.payment.get()=='Cash' and current_received==0:
+            new_total=sum(x['total'] for x in self.cart)-max(0,float(self.bill_discount.get() or 0))
+            self.bill_received.set(f'{max(0,new_total):.2f}')
+        self.refresh_cart()
+
+    def payment_default_changed(self,event=None):
+        # Cash fills the full amount by default; Credit starts at zero.
+        subtotal=sum(x['total'] for x in self.cart)
+        try: discount=float(self.bill_discount.get() or 0)
+        except ValueError: discount=0
+        total=max(0,subtotal-discount)
+        self.bill_received.set(f'{total:.2f}' if self.payment.get()=='Cash' else '0')
         self.refresh_cart()
 
     def refresh_cart(self):
         self.cart_tree.delete(*self.cart_tree.get_children())
         for x in self.cart:self.cart_tree.insert('', 'end',values=(x['name'],x['qty'],x['unit'],f"{x['sale']:.2f}",f"{x['total']:.2f}"))
         subtotal=sum(x['total'] for x in self.cart)
-        try: discount=max(0,float(self.bill_discount.get() or 0))
+        try: discount=float(self.bill_discount.get() or 0)
         except ValueError: discount=0
-        self.bill_total.config(text=f"Subtotal: {subtotal:,.2f}   Discount: {discount:,.2f}   Grand Total: PKR {max(0,subtotal-discount):,.2f}")
+        total=max(0,subtotal-max(0,discount))
+        try: received=float(self.bill_received.get() or 0)
+        except ValueError: received=0
+        balance=total-received
+        self.bill_total.config(text=f"Subtotal: {subtotal:,.2f}   Discount: {max(0,discount):,.2f}   Grand Total: PKR {total:,.2f}")
+        self.bill_balance_label.config(text=f"Grand Total: PKR {total:,.2f}    Received: PKR {received:,.2f}    Balance Due: PKR {balance:,.2f}")
 
     def edit_bill_line(self):
         sel=self.cart_tree.selection()
@@ -330,17 +363,26 @@ class App(tk.Tk):
         try: discount=float(self.bill_discount.get() or 0)
         except ValueError:return messagebox.showerror('Invalid Discount','Enter a valid discount amount.')
         if discount<0 or discount>subtotal:return messagebox.showerror('Invalid Discount','Discount cannot be negative or greater than the bill subtotal.')
-        total=subtotal-discount; received=total if self.payment.get()=='Cash' else 0
+        total=subtotal-discount
+        try: received=float(self.bill_received.get() or 0)
+        except ValueError:return messagebox.showerror('Invalid Received Amount','Enter a valid received amount.')
+        if received<0 or received>total:
+            return messagebox.showerror('Invalid Received Amount',f'Received amount must be between 0 and PKR {total:,.2f}.')
+        balance=total-received
+        # The saved status reflects whether any balance remains, not merely the default selector.
+        payment_type='Cash' if balance<=0.005 else 'Credit'
         now=datetime.now(); billno=now.strftime('KHS-%Y%m%d-%H%M%S')
         try:
-            cur=self.db.conn.execute('INSERT INTO bills(bill_no,created,customer,phone,payment_type,total,received,subtotal,discount) VALUES(?,?,?,?,?,?,?,?,?)',(billno,now.isoformat(timespec='seconds'),self.customer.get().strip(),self.customer_phone.get().strip(),self.payment.get(),total,received,subtotal,discount))
+            cur=self.db.conn.execute('INSERT INTO bills(bill_no,created,customer,phone,payment_type,total,received,subtotal,discount) VALUES(?,?,?,?,?,?,?,?,?)',(billno,now.isoformat(timespec='seconds'),self.customer.get().strip(),self.customer_phone.get().strip(),payment_type,total,received,subtotal,discount))
             bid=cur.lastrowid
             if received>0:self.db.conn.execute('INSERT INTO collections(bill_id,created,amount) VALUES(?,?,?)',(bid,now.isoformat(timespec='seconds'),received))
             for x in self.cart:
                 self.db.conn.execute('INSERT INTO bill_lines(bill_id,item_name,qty,unit,purchase,sale,total) VALUES(?,?,?,?,?,?,?)',(bid,x['name'],x['qty'],x['unit'],x['purchase'],x['sale'],x['total']))
                 self.db.conn.execute('UPDATE items SET stock=stock-? WHERE name=?',(x['qty'],x['name']))
             self.db.conn.commit(); self.print_receipt(bid)
-            self.cart=[]; self.refresh_cart(); self.customer.set(''); self.customer_phone.set(''); self.payment.set('Cash'); self.bill_discount.set('0'); self.refresh_all(); messagebox.showinfo('Bill Saved',f'Bill {billno} saved successfully.')
+            self.cart=[]; self.refresh_cart(); self.customer.set(''); self.customer_phone.set('')
+            self.payment.set('Cash'); self.bill_discount.set('0'); self.bill_received.set('0')
+            self.refresh_all(); messagebox.showinfo('Bill Saved',f'Bill {billno} saved successfully.\nReceived: PKR {received:,.2f}\nBalance Due: PKR {balance:,.2f}')
         except Exception as e:self.db.conn.rollback(); messagebox.showerror('Save Failed',str(e))
 
     def receipt_text(self,bid):
@@ -558,6 +600,11 @@ class App(tk.Tk):
     def build_customers(self):
         ttk.Label(self.customer_tab,text='Customer Credit / Outstanding Accounts',font=('Segoe UI',12,'bold')).pack(anchor='w',pady=5)
         bar=ttk.Frame(self.customer_tab); bar.pack(fill='x')
+        ttk.Label(bar,text='Search customer / phone:').pack(side='left',padx=(4,2))
+        self.customer_search=tk.StringVar()
+        ttk.Entry(bar,textvariable=self.customer_search,width=26).pack(side='left',padx=4)
+        self.customer_search.trace_add('write',lambda *_:self.refresh_customers())
+        ttk.Button(bar,text='Clear Search',command=lambda:self.customer_search.set('')).pack(side='left',padx=3)
         ttk.Button(bar,text='Receive Payment from Selected Customer',command=self.receive_customer_payment).pack(side='left',padx=4)
         ttk.Button(bar,text='Refresh',command=self.refresh_customers).pack(side='left',padx=4)
         ttk.Button(bar,text='Customer Statement',command=self.customer_statement).pack(side='left',padx=4)
@@ -566,10 +613,16 @@ class App(tk.Tk):
     def refresh_customers(self):
         if not hasattr(self,'customer_tree'): return
         self.customer_tree.delete(*self.customer_tree.get_children())
+        term=self.customer_search.get().strip().casefold() if hasattr(self,'customer_search') else ''
         rows=self.db.conn.execute("SELECT customer,phone,COUNT(*) bills,SUM(total) total,SUM(received) received FROM bills WHERE payment_type='Credit' GROUP BY customer,phone ORDER BY customer").fetchall()
-        for i,r in enumerate(rows):
+        visible_index=0
+        for r in rows:
+            customer=r['customer'] or 'Walk-in'; phone=r['phone'] or ''
+            if term and term not in customer.casefold() and term not in phone.casefold():
+                continue
             balance=float(r['total'] or 0)-float(r['received'] or 0)
-            self.customer_tree.insert('','end',iid=str(i),values=(r['customer'] or 'Walk-in',r['phone'] or '',r['bills'],f"{r['total'] or 0:,.2f}",f"{r['received'] or 0:,.2f}",f'{balance:,.2f}'),tags=(r['customer'] or '',r['phone'] or ''))
+            self.customer_tree.insert('','end',iid=str(visible_index),values=(customer,phone,r['bills'],f"{r['total'] or 0:,.2f}",f"{r['received'] or 0:,.2f}",f'{balance:,.2f}'),tags=(customer,phone))
+            visible_index+=1
 
     def customer_statement(self):
         sel=self.customer_tree.selection()
